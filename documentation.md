@@ -8,12 +8,12 @@ Goal: give readers the context the code can't, at the lowest maintenance cost. O
 
 *How to write a doc* :
 - **Answer first**: lead with the conclusion or the command, details after.
-- **One topic per doc**: named after it (`how-to-deploy.md`, not `notes.md`).
+- **One topic per doc**: named after it (`deploying.md`, not `notes.md`).
 - **Short sentences, plain words**: if a sentence needs rereading, split it.
 - **Show, don't describe**: a working example beats a paragraph.
 
 *Where docs live* :
-- **Feature first**: organize docs by feature, not by type (cf. "*Feature first*").
+- **Feature first**: organize docs by feature, not by type (see [Feature first](coding.md#code-organization)).
 - **One source of truth**: link instead of duplicating.
 
 *When to update or delete a doc* :
