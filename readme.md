@@ -11,7 +11,24 @@ Start with [coding](coding.md), the other standards build on it.
 ## Using these standards in a project
 Link this repository from the project's readme or `CLAUDE.md`. Don't copy the rules: one source of truth.
 
+As a submodule :
+```bash
+git submodule add https://github.com/ndegheselle/dev-standards.git standards
+git clone --recurse-submodules
+git submodule update --remote
+git submodule update --init
+```
+
+Then in the project's `CLAUDE.MD` :
+```md
+## Standards
+@standards/coding.md
+@standards/tests.md
+@standards/documentation.md
+@standards/structure.md
+```
+
 ## Contributing
 - Keep every rule language-agnostic. Stack-specific rules belong in the project that uses them.
 - Follow the [documentation](documentation.md) rules: short, answer first, one topic per file.
-- Add any new file to the table above. A standard not linked here doesn't exist.
+- Add any new file to the list above. A standard not linked here doesn't exist.
