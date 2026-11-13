@@ -22,10 +22,10 @@ git submodule update --init
 Then in the project's `CLAUDE.MD` :
 ```md
 ## Standards
+@standards/structure.md
 @standards/coding.md
 @standards/tests.md
 @standards/documentation.md
-@standards/structure.md
 ```
 
 ## Contributing

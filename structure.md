@@ -1,6 +1,8 @@
 # Documentation structure
 Goal: every doc has one obvious place, so readers find it and writers know where to put it.
 
+> Stay simple, efficient and concise.
+
 ## The map
 ```
 readme.md            → what the project is, how to start, links to everything below
