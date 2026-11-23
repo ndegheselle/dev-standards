@@ -1,5 +1,5 @@
 # Tests
-Goal: catch what would hurt, at the lowest maintenance cost. Other [coding](coding.md) rules also apply for tests.
+Goal: catch what would hurt, at the lowest maintenance cost. Other [code](code.md) rules also apply for tests.
 
 ## What to test
 - **Critical paths**: Business rules and anything hard to spot in production.
@@ -17,6 +17,6 @@ Goal: catch what would hurt, at the lowest maintenance cost. Other [coding](codi
 - **It's unused**: it guards code or behavior that no longer matters.
 
 ## Testing the UI
-- **Logic outside the UI**: tested with fast unit tests, with no rendering involved (see [Separate logic and UI](coding.md#code)).
+- **Logic outside the UI**: tested with fast unit tests, with no rendering involved (see [Separate logic and UI](code.md#code)).
 - **Component tests**: render the component, interact like a user would (click, type, select), and check what the user sees. Don't check internal state or implementation details.
 - **Visual regression tests (optional)**: Review every diff before accepting it.
