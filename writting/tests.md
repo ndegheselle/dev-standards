@@ -11,6 +11,7 @@ Goal: catch what would hurt, at the lowest maintenance cost. Other [code](code.m
 - **One behavior per test**: named after it (`rejects_order_when_stock_is_empty`).
 - **Mock only the edges**: fake what's slow or external (network, payment).
 - **Fast and deterministic**: no reliance on time, order, or shared state.
+- **Tests as the spec**: lay out the expected behavior and rules in tests before using an AI.
 
 ## When to delete a test
 - **It's unstable**: if it breaks often without catching real bugs, fix it or delete it.
