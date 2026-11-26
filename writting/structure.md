@@ -10,9 +10,11 @@ docs/
     resources.md     → where to find external resources (servers, shared folders, tools, contacts)
     architecture.md  → how components interact
     deploying.md     → how to deploy / publish
-    business/        → business rules, no technical terms
     adr/             → architecture decisions
+    analyses/        → Pending analysis
+    business/        → business rules, no technical terms
     user/            → how to use the app, for end users
+    vendors/         → Vendors documentation
 ```
 
 ## Rules
