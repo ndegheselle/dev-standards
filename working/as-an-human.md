@@ -32,3 +32,16 @@ Leave typos and syntax to linters. Run the code, don't just read it. Then attack
 - Security: injection, auth bypass, secrets, unsafe defaults
 - Dependencies: does the package exist, is it maintained, is it needed?
 - Tests: were existing tests modified or weakened? Do new tests assert something meaningful, and do they fail without the fix?
+
+# How to do it
+
+## Defining behavior before code (TDD)
+- Design the contract first (signature, endpoint, types), then write tests against it.
+- Tests fail until the AI implements the contract. The AI must not modify these tests.
+- Prefer tests at a public boundary (API, handler) to constrain behavior without freezing internals.
+
+## Existing codebase without tests
+- Before changing code, add characterization tests that capture current behavior.
+- Test what you touch: every change adds tests for the modified area.
+- Isolate new logic in new testable units (sprout/wrap) rather than editing deep in legacy code.
+- Baseline existing lint/architecture violations; block only new ones and reduce the baseline over time.
