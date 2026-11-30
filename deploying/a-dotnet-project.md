@@ -1,9 +1,11 @@
-## 1. Common rules
+Goals : same as [a dev](../working/as-a-dev.md) but also damage control (easily restore an old version).
+
+# Common rules
 **Deploy file:** `{id}.deploy` (JSON), where `{id}` is the deployment identifier used in tags.
 **Tag format:** `{id}/{environment}/v{version}`
 `App.config` and `appsettings.json` hold dev values and are never deployed as-is.
 
-### Types
+## Types
 - **`nuget`** (package)
     - Target: nuget feed
     - No config files
@@ -17,7 +19,7 @@
     - Target: servers, through WinRM
     - Config files: same as `service`
 
-### Command parameters (same for all types)
+## Command parameters (same for all types)
 - **`Environment`** (multiple values allowed)
     - Values: `test`, `rec`, `prod`
     - Each value must be defined in the `environments` section of the `.deploy` file, otherwise the run is refused.
@@ -29,12 +31,12 @@
 - **`NoTag`** (optional, default `false`)
     - Does not create or push tags
 
-### Version format (set in the `.deploy` file)
+## Version format (set in the `.deploy` file)
 The format is a property of the project, set by `dayVersionFormat` (default `false`):
 - `false`: `{major}.{minor}.{patch}` (example: `1.4.2`)
 - `true`: `{major}.{yy}.{MMdd}.{minor}` (example: `1.26.1119.0`)
 
-## 2. Unified pipeline
+# 2. Unified pipeline
 1. **Bump** the version in the csproj, using the format given by `dayVersionFormat`
     - Skipped if `Overwrite`
 2. **Build**
@@ -47,13 +49,14 @@ The format is a property of the project, set by `dayVersionFormat` (default `fal
     3. Copy the environment config over the active file.
     4. Check that the built version matches the csproj.
 4. **Deliver**, once per environment
-    - See [Deliver](#deliver-step-4)
+    1. **Migrate** the database (TODO define how to do that)
+    2. See [Deliver](#deliver-step-4)
 5. **Commit and push** the bump (skipped if `Overwrite`)
     - Only if at least one environment was delivered
 6. **Tag** (skipped if `Overwrite` or `NoTag`)
     - Create one tag per **successfully deployed** environment
 
-### Deliver (step 4)
+## Deliver (step 4)
 - Local (`nuget`, `application`):
     1. Resolve `deployPath`, replacing the `{version}` placeholder if present.
     2. Refuse if the version already exists, unless `Overwrite`.
@@ -70,7 +73,7 @@ The format is a property of the project, set by `dayVersionFormat` (default `fal
         - `service`: start, wait for Running, wait 10 s, check it is still Running. On failure, show the Application event log errors, the `logsPath` folder and the backup path.
         - `iis`: start the pool, then the site. Poll `healthUrl` (10 tries) until `etat = ok`. On failure, show the `logsPath` folder and the backup path.
 
-## 3. Unified JSON schema
+# 3. Unified JSON schema
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -177,9 +180,9 @@ The format is a property of the project, set by `dayVersionFormat` (default `fal
 }
 ```
 
-## 4. Examples
+# 4. Examples
 
-### NuGet package (`Company.Core.deploy`)
+## NuGet package (`Company.Core.deploy`)
 
 ```json
 {
@@ -195,7 +198,7 @@ The format is a property of the project, set by `dayVersionFormat` (default `fal
 
 Version example: `1.4.2`. Tag: `Company.Core/prod/v1.4.2`
 
-### Local application (`Company.Desktop.deploy`)
+## Local application (`Company.Desktop.deploy`)
 
 ```json
 {
@@ -213,7 +216,7 @@ Version example: `1.4.2`. Tag: `Company.Core/prod/v1.4.2`
 
 Version example: `1.26.1119.0`. Tag: `Company.Desktop/prod/v1.26.1119.0`
 
-### Windows service (`Company.Worker.deploy`)
+## Windows service (`Company.Worker.deploy`)
 
 ```json
 {
@@ -243,7 +246,7 @@ Version example: `1.26.1119.0`. Tag: `Company.Desktop/prod/v1.26.1119.0`
 
 Version example (`dayVersionFormat` omitted, so `false`): `2.0.3`. Tag: `Company.Worker/prod/v2.0.3`
 
-### IIS site (`Company.Api.deploy`)
+## IIS site (`Company.Api.deploy`)
 
 ```json
 {

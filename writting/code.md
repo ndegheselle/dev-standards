@@ -3,7 +3,7 @@ Goal: minimize the mental overhead needed to read, change and trust the code.
 
 > When a rule hurts readability in a specific case, readability wins. Explain the exception in a comment.
 
-## Code organization
+## Code structure
 - **Feature first**: group code by feature, not by technical layer. A feature's UI, logic and data access live together.
 - **Shallow call paths**: from a feature's entry point, the actual implementation should be 2-3 hops away maximum. No pass-through layers that add nothing.
 - **Locality**: code that changes together lives together.
