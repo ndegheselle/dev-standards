@@ -13,6 +13,7 @@ docs/
     business.md      → business rules, no technical terms
     deploying.md     → how to deploy / publish
     resources.md     → where to find external resources (servers, shared folders, tools, contacts)
+    setup.md         → how to setup the project (tool to install, resources to create, ...)
     user.md          → how to use the app, for end users
 ```
 
