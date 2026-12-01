@@ -14,7 +14,7 @@
       "default": 1
     },
     "type": {
-      "description": "'nuget' is a package; 'application' is a local app; 'service' and 'iis' are remote applications.",
+      "description": "'nuget' is a package; 'application' is an app copied to a share; 'service' and 'iis' are remote applications.",
       "enum": ["nuget", "application", "service", "iis"]
     },
     "targetPath": {
@@ -26,6 +26,24 @@
       "description": "false: {major}.{minor}.{patch}. true: {major}.{yy}.{MMdd}.{minor}.",
       "type": "boolean",
       "default": false
+    },
+    "selfContained": {
+      "description": "application only: publishes the .NET runtime with the app, so the machines running it need no .NET install. SDK-style projects only.",
+      "type": "boolean",
+      "default": false
+    },
+    "runtime": {
+      "description": "Runtime identifier of the self-contained publish.",
+      "type": "string",
+      "minLength": 1,
+      "default": "win-x64",
+      "examples": ["win-x64", "win-x86", "win-arm64"]
+    },
+    "migrationsPath": {
+      "description": "Folder of the migration scripts (yyyymmdd_hhmm_name.sql), relative to the .deploy file. Used by environments with a database.",
+      "type": "string",
+      "minLength": 1,
+      "default": "db/migrations"
     },
     "environments": {
       "description": "Delivery settings per environment.",
@@ -39,10 +57,25 @@
   "allOf": [
     {
       "if": {
-        "properties": { "type": { "enum": ["nuget", "application"] } },
+        "properties": { "selfContained": { "const": true } },
+        "required": ["selfContained"]
+      },
+      "then": { "properties": { "type": { "const": "application" } } },
+      "else": { "not": { "required": ["runtime"] } }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "nuget" } },
         "required": ["type"]
       },
-      "then": { "properties": { "environments": { "additionalProperties": { "$ref": "#/$defs/localEnvironment" } } } }
+      "then": { "properties": { "environments": { "additionalProperties": { "$ref": "#/$defs/nugetEnvironment" } } } }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "application" } },
+        "required": ["type"]
+      },
+      "then": { "properties": { "environments": { "additionalProperties": { "$ref": "#/$defs/applicationEnvironment" } } } }
     },
     {
       "if": {
@@ -60,14 +93,40 @@
     }
   ],
   "$defs": {
-    "localEnvironment": {
+    "servers": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1
+    },
+    "database": {
+      "description": "SQL Server database migrated before the delivery. Without user, the current Windows identity connects.",
+      "type": "object",
+      "properties": {
+        "server": { "description": "SQL Server instance (server or server\\instance).", "type": "string", "minLength": 1 },
+        "name": { "description": "Database name.", "type": "string", "minLength": 1 },
+        "user": { "description": "SQL login (not a DOMAIN\\account). Its password is asked at run time, never stored here. Omitted: the current Windows identity connects.", "type": "string", "minLength": 1, "pattern": "^[^\\\\]+$" }
+      },
+      "required": ["server", "name"],
+      "additionalProperties": false
+    },
+    "nugetEnvironment": {
+      "type": "object",
+      "properties": {
+        "deployPath": { "description": "Feed folder, or http(s) feed URL.", "type": "string", "minLength": 1 }
+      },
+      "required": ["deployPath"],
+      "additionalProperties": false
+    },
+    "applicationEnvironment": {
       "type": "object",
       "properties": {
         "deployPath": {
-          "description": "Share or nuget feed. Can contain the {version} placeholder (application only).",
+          "description": "Share. Can contain {version}, and must contain {server} when servers is set (e.g. \\\\{server}\\d$\\Tools\\App).",
           "type": "string",
           "minLength": 1
-        }
+        },
+        "servers": { "$ref": "#/$defs/servers", "description": "Copies once per server, replacing {server} in deployPath." },
+        "database": { "$ref": "#/$defs/database" }
       },
       "required": ["deployPath"],
       "additionalProperties": false
@@ -75,11 +134,12 @@
     "remoteEnvironment": {
       "type": "object",
       "properties": {
-        "servers": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "servers": { "$ref": "#/$defs/servers" },
         "deployPath": { "description": "Folder of the binaries on the server.", "type": "string", "minLength": 1 },
         "logsPath": { "description": "Folder of the logs on the server. Shown when start or verification fails.", "type": "string", "minLength": 1 },
         "user": { "description": "Account used to update and start. No password here.", "type": "string", "minLength": 1 },
-        "backupsToKeep": { "type": "integer", "minimum": 1, "default": 5 }
+        "backupsToKeep": { "type": "integer", "minimum": 1, "default": 5 },
+        "database": { "$ref": "#/$defs/database" }
       },
       "required": ["servers", "deployPath", "logsPath", "user"]
     },
