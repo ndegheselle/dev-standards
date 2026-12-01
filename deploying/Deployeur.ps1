@@ -20,8 +20,7 @@ param(
     # Path to the .deploy file. Default: the only *.deploy file of the current folder, otherwise a menu.
     [Parameter(Position = 1)][string] $DeployFile,
     [ValidateSet('test', 'rec', 'prod')][string[]] $Environment,
-    [ValidateSet('major', 'minor', 'patch')][string] $Change,
-    [switch] $Overwrite,
+    [ValidateSet('major', 'minor', 'patch', 'overwrite')][string] $Change = 'minor',
     [switch] $NoTag,
     [string[]] $Server,
     [string] $Backup,
@@ -33,6 +32,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$isOverwrite = $Change -eq 'overwrite'
 $knownEnvironments = @('test', 'rec', 'prod')
 $commandDescriptions = [ordered]@{
     deploy  = 'bump, build, migrate, deliver, commit and tag'
@@ -50,8 +50,8 @@ Deployeur.ps1 - deploys, migrates, checks and restores the project described by 
 USAGE
   .\Deployeur.ps1 [[-Command] <deploy|migrate|doctor|restore>] [[-DeployFile] <file.deploy>] [options]
 
-  A missing command, .deploy file, environment, version change, server (restore) or backup is asked through
-  a menu. Without a console (CI, redirected input) it is refused instead, and -Change defaults to minor.
+  A missing command, .deploy file, environment, server (restore) or backup is asked through a menu.
+  Without a console (CI, redirected input) it is refused instead.
 
 COMMANDS
   deploy    Bump, build, migrate, deliver, commit and tag. See PIPELINE.
@@ -65,12 +65,13 @@ PARAMETERS
   -DeployFile <path>      .deploy file (JSON). Its name without extension is the id used in tags.
   -Environment <list>     test, rec, prod. Several allowed (not for restore), run in that order.
                           Each one must be defined in the "environments" section of the .deploy file.
-  -Change <part>          deploy, doctor: major, minor or patch. Bumps that part of the version, lower parts reset.
+  -Change <part>          deploy, doctor: major, minor (default), patch or overwrite.
+                          major, minor, patch bump that part of the version, lower parts reset.
                             dayVersionFormat false: 1.4.2 -> major 2.0.0, minor 1.5.0, patch 1.4.3
                             dayVersionFormat true : {major}.{yy}.{MMdd}.{minor}
                               major       -> major + 1, today, 0
                               minor/patch -> today; minor + 1 on the same day, otherwise 0
-  -Overwrite              deploy: redeploys the current version: no bump, no commit, no tag. Replaces an
+                          overwrite redeploys the current version: no bump, no commit, no tag. Replaces an
                           existing version folder or package.
   -NoTag                  deploy: does not create or push tags. The bump is still committed and pushed.
   -Backup <name|latest>   restore: file name of the backup in bak\ (one server), or latest on each server.
@@ -92,7 +93,7 @@ DATABASE
   current Windows identity connects (integrated security), with it the SQL password is asked.
 
 PIPELINE (deploy)
-  1. Bump the version in the csproj (or Properties\AssemblyInfo.cs for old-style projects). Skipped with -Overwrite.
+  1. Bump the version in the csproj (or Properties\AssemblyInfo.cs for old-style projects). Skipped with -Change overwrite.
   2. Build: nuget -> pack, application -> build, service/iis -> publish (FolderProfile.pubxml when present).
      application with "selfContained": true -> publish --self-contained for "runtime" (default win-x64).
   3. Stage per environment: copy the output, remove the other environments' config files, copy
@@ -113,7 +114,7 @@ EXAMPLES
   .\Deployeur.ps1 deploy -Environment rec
   .\Deployeur.ps1 deploy Company.Worker.deploy -Environment test,rec -Change patch
   .\Deployeur.ps1 deploy Company.Api.deploy -Environment prod -Server srv-prod-01
-  .\Deployeur.ps1 deploy Company.Desktop.deploy -Environment prod -Overwrite -Yes
+  .\Deployeur.ps1 deploy Company.Desktop.deploy -Environment prod -Change overwrite -Yes
   .\Deployeur.ps1 migrate Company.Api.deploy -Environment test,rec
   .\Deployeur.ps1 doctor Company.Core.deploy
   .\Deployeur.ps1 restore Company.Worker.deploy -Environment prod -Backup latest
@@ -474,7 +475,7 @@ function Test-LocalTarget($settings, $cfg, [string] $target) {
         return
     }
     if ($cfg.deployPath -like '*{version}*') {
-        if ((Test-Path $target) -and -not $Overwrite) { throw "$target already exists. Bump the version, or rerun with -Overwrite." }
+        if ((Test-Path $target) -and -not $isOverwrite) { throw "$target already exists. Bump the version, or rerun with -Change overwrite." }
         $parent = Split-Path $target
         if (-not (Test-Path $parent -PathType Container)) { throw "parent folder not found: $parent" }
         return
@@ -491,14 +492,14 @@ function Publish-Local($settings, $project, $cfg, [string] $source, [string] $ve
             return "pushed to $target"
         }
         $destination = Join-Path $target (Split-Path $source -Leaf)
-        if ((Test-Path $destination) -and -not $Overwrite) { throw "$destination already exists. Rerun with -Overwrite." }
+        if ((Test-Path $destination) -and -not $isOverwrite) { throw "$destination already exists. Rerun with -Change overwrite." }
         Copy-Item $source $destination -Force
         return "copied to $destination"
     }
 
     if ($cfg.deployPath -like '*{version}*') {
         if (Test-Path $target) {
-            if (-not $Overwrite) { throw "$target already exists. Rerun with -Overwrite." }
+            if (-not $isOverwrite) { throw "$target already exists. Rerun with -Change overwrite." }
             Remove-Item $target -Recurse -Force
         }
         New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -509,9 +510,9 @@ function Publish-Local($settings, $project, $cfg, [string] $source, [string] $ve
     # Shared folder: files are copied over, nothing is deleted (other projects may live there).
     $mainName = Split-Path (Get-MainBinary $source $project $settings.Type) -Leaf
     $deployed = Join-Path $target $mainName
-    if ((Test-Path $deployed) -and -not $Overwrite -and
+    if ((Test-Path $deployed) -and -not $isOverwrite -and
         (ConvertTo-ComparableVersion (Get-Item $deployed).VersionInfo.FileVersion) -eq (ConvertTo-ComparableVersion $version)) {
-        throw "$deployed is already $version. Rerun with -Overwrite."
+        throw "$deployed is already $version. Rerun with -Change overwrite."
     }
     Copy-Item (Join-Path $source '*') $target -Recurse -Force
     try { Assert-Version $deployed $version } catch { throw "After the copy: $($_.Exception.Message) A file may be locked." }
@@ -673,7 +674,7 @@ function Invoke-Check([string] $CheckScope, [string] $CheckName, [scriptblock] $
 # Everything that can be refused without touching a server or a database.
 function Invoke-LocalChecks([string[]] $envNames, [string] $version, $layout, $tags, [bool] $createTags) {
     Invoke-Check 'all' 'Build tool' { Get-BuildTool $project }
-    if (-not $Overwrite) {
+    if (-not $isOverwrite) {
         Invoke-Check 'all' 'Git repository' {
             if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git not found.' }
             if (-not (Invoke-Git @('rev-parse', '--is-inside-work-tree')).Ok) { throw "$($settings.Directory) is not in a git repository: the bump can't be committed." }
@@ -800,7 +801,13 @@ $remoteDeploy = {
             try { $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90)) }
             catch { throw "Service '$serviceName' did not stop within 90 s. Nothing changed." }
         }
-        $blocking = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) })
+        # The service can report Stopped while its process, or its children, still exit: give them 15 s.
+        $deadline = (Get-Date).AddSeconds(15)
+        while ($true) {
+            $blocking = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) })
+            if ($blocking.Count -eq 0 -or (Get-Date) -gt $deadline) { break }
+            Start-Sleep -Seconds 1
+        }
         if ($blocking.Count -gt 0) {
             $names = ($blocking | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', '
             if (-not $killBlocking) {
@@ -984,7 +991,7 @@ function Write-Plan([string[]] $envNames, [string] $version, $layout, $tags, [bo
     $account = if ($Credential) { $Credential.UserName } elseif ($CurrentIdentity) { "$env:USERDOMAIN\$env:USERNAME (current identity)" } else { $null }
     Write-Host "`nDeploy $($settings.Id) ($($settings.Type)) -> $(($envNames | ForEach-Object { $_.ToUpper() }) -join ', ')" -ForegroundColor Cyan
     Write-Host "  Project  : $($project.Path)"
-    if ($Overwrite) { Write-Host "  Version  : $version (overwrite: no bump, no commit, no tag)" }
+    if ($isOverwrite) { Write-Host "  Version  : $version (overwrite: no bump, no commit, no tag)" }
     else { Write-Host "  Version  : $($project.CurrentVersion) -> $version ($Change, in $(Split-Path $project.VersionFile -Leaf))" }
     if ($settings.SelfContained) { Write-Host "  Build    : self-contained, $($settings.Runtime)" }
     Write-Host "  Config   : $(if ($layout) { $layout.Format -f '<env>' } else { 'none staged' })"
@@ -1002,10 +1009,10 @@ function Write-Plan([string[]] $envNames, [string] $version, $layout, $tags, [bo
 }
 
 function Invoke-Deploy {
-    $version = if ($Overwrite) { $project.CurrentVersion } else { Get-NextVersion $project.CurrentVersion $Change $settings.DayVersionFormat }
+    $version = if ($isOverwrite) { $project.CurrentVersion } else { Get-NextVersion $project.CurrentVersion $Change $settings.DayVersionFormat }
     $layout = Get-ConfigLayout $settings $project
     $tags = Get-Tags $environments $version
-    $createTags = -not $Overwrite -and -not $NoTag
+    $createTags = -not $isOverwrite -and -not $NoTag
 
     Write-Plan $environments $version $layout $tags $createTags
     $script:quietChecks = $true
@@ -1025,7 +1032,7 @@ function Invoke-Deploy {
     $failure = $null
     try {
         # 1. Bump
-        if (-not $Overwrite) {
+        if (-not $isOverwrite) {
             $originalVersionFile = [IO.File]::ReadAllBytes($project.VersionFile)
             Set-ProjectVersion $project $version
             Write-Host "`nVersion: $($project.CurrentVersion) -> $version" -ForegroundColor Cyan
@@ -1181,13 +1188,13 @@ function Test-Database([string] $envName, $db, $credential) {
 
 function Invoke-Doctor {
     $version = $project.CurrentVersion
-    if (-not $Overwrite) {
+    if (-not $isOverwrite) {
         try { $version = Get-NextVersion $project.CurrentVersion $Change $settings.DayVersionFormat }
         catch { Add-CheckResult 'all' 'Version' 'fail' $_.Exception.Message }
     }
     $layout = Get-ConfigLayout $settings $project
     $tags = Get-Tags $environments $version
-    $createTags = -not $Overwrite -and -not $NoTag
+    $createTags = -not $isOverwrite -and -not $NoTag
     Write-Plan $environments $version $layout $tags $createTags
 
     Write-Step 'Local'
@@ -1288,7 +1295,6 @@ if ($Command -eq 'restore' -and -not $isRemote) {
 if ($Server -and -not $isRemote -and $settings.Type -ne 'application') { throw '-Server only applies to application, service and iis.' }
 if ($Credential -and $CurrentIdentity) { throw '-Credential and -CurrentIdentity cannot be used together.' }
 if ($Backup -and $Command -ne 'restore') { throw '-Backup only applies to restore.' }
-if ($Overwrite -and $PSBoundParameters.ContainsKey('Change')) { Write-Warning '-Change is ignored with -Overwrite: the current version is redeployed.' }
 
 # Environments: the ones asked, otherwise every one for doctor, otherwise a menu.
 $candidates = @($knownEnvironments | Where-Object { $settings.Environments.Contains($_) })
@@ -1309,15 +1315,6 @@ elseif ($Command -eq 'doctor') { $environments = $candidates }
 else { $environments = @(Read-Choice 'Environment' $candidates -Multiple:($Command -ne 'restore')) }
 if ($Command -eq 'restore' -and $environments.Count -ne 1) { throw 'restore takes one environment at a time.' }
 
-# Version change: asked for a deploy, minor otherwise. Overwrite is one of the choices.
-if ($Command -eq 'deploy' -and -not $Change -and -not $Overwrite -and (Test-Interactive)) {
-    $choice = Read-Choice 'Version change' @('major', 'minor', 'patch', 'overwrite') {
-        if ($_ -eq 'overwrite') { "overwrite  redeploy $($project.CurrentVersion): no bump, no commit, no tag" }
-        else { '{0,-10} {1} -> {2}' -f $_, $project.CurrentVersion, (Get-NextVersion $project.CurrentVersion $_ $settings.DayVersionFormat) }
-    } -Default 2
-    if ($choice -eq 'overwrite') { $Overwrite = $true } else { $Change = $choice }
-}
-if (-not $Change) { $Change = 'minor' }
 
 switch ($Command) {
     'deploy'  { Invoke-Deploy }

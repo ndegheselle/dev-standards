@@ -31,7 +31,7 @@ Script: [Deployeur.ps1](Deployeur.ps1). Settings format: [deploy.schema.json](de
     - Config files: same as `service`
 
 ## Commands
-A missing argument (command, `.deploy` file, environment, version change, server, backup) is asked through a menu. Without a console (CI), it is refused instead, and `Change` defaults to `minor`.
+A missing argument (command, `.deploy` file, environment, server, backup) is asked through a menu. Without a console (CI), it is refused instead. `Change` is never asked: it defaults to `minor`.
 
 - **`deploy`**: the [pipeline](#2-unified-pipeline).
 - **`migrate`**: applies the pending [database migrations](#database-migrations) only.
@@ -46,10 +46,9 @@ A missing argument (command, `.deploy` file, environment, version change, server
     - Values: `test`, `rec`, `prod`
     - Each value must be defined in the `environments` section of the `.deploy` file, otherwise the run is refused.
 - **`Change`** (`deploy`, `doctor`; default `minor`)
-    - Values: `major`, `minor`, `patch`
-    - Bumps the corresponding part of the version, with rollover. See the version formats below.
-- **`Overwrite`** (`deploy`; default `false`)
-    - Redeploys the current version: no bump, no commit, no tag
+    - Values: `major`, `minor`, `patch`, `overwrite`
+    - `major`, `minor`, `patch`: bumps the corresponding part of the version, with rollover. See the version formats below.
+    - `overwrite`: redeploys the current version: no bump, no commit, no tag
 - **`NoTag`** (`deploy`; default `false`)
     - Does not create or push tags
 - **`Backup`** (`restore`): a backup file name, or `latest` for each server
@@ -63,7 +62,7 @@ The format is a property of the project, set by `dayVersionFormat` (default `fal
 
 # 2. Unified pipeline
 1. **Bump** the version in the csproj, using the format given by `dayVersionFormat`
-    - Skipped if `Overwrite`
+    - Skipped if `Change` is `overwrite`
 2. **Build**
     - `nuget`: pack
     - `application`: build, or publish `--self-contained -r {runtime}` when `selfContained`
@@ -76,20 +75,20 @@ The format is a property of the project, set by `dayVersionFormat` (default `fal
 4. Once per environment, stop at the first failure:
     1. **Migrate** the database, when the environment has one. See [Database migrations](#database-migrations).
     2. **Deliver**. See [Deliver](#deliver-step-4b).
-5. **Commit and push** the bump (skipped if `Overwrite`)
+5. **Commit and push** the bump (skipped if `Change` is `overwrite`)
     - Only if at least one environment was delivered
-6. **Tag** (skipped if `Overwrite` or `NoTag`)
+6. **Tag** (skipped if `Change` is `overwrite`, or `NoTag`)
     - Create one tag per **successfully deployed** environment
 
 ## Deliver (step 4.b)
 - Local (`nuget`, `application`):
     1. Resolve `deployPath`, replacing `{version}`, and `{server}` once per server when `servers` is set.
-    2. Refuse if the version already exists, unless `Overwrite`.
+    2. Refuse if the version already exists, unless `Change` is `overwrite`.
     3. Copy or push, one target after the other.
 - Remote (`service` / `iis`), per server, in order:
     1. Open a WinRM session as `user`.
     2. **Stop**
-        - `service`: stop the service (90 s max). If a blocking process still runs from this folder, restart the service and refuse.
+        - `service`: stop the service (90 s max). If a process still runs from this folder 15 s later, restart the service and refuse (`KillBlocking` kills it instead).
         - `iis`: stop the site, then the pool (90 s max).
     3. **Back up** the whole folder into `bak\backup_{date}_v{running version}` (7z, or .NET zip if 7-Zip is missing). Keep the last `backupsToKeep` backups.
     4. **Remove** the old files, excluding `bak\`.
