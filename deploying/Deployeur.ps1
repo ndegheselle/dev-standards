@@ -17,8 +17,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)][ValidateSet('deploy', 'migrate', 'doctor', 'restore')][string] $Command,
-    # Path to the .deploy file. Default: the only *.deploy file of the current folder, otherwise a menu.
-    [Parameter(Position = 1)][string] $DeployFile,
+    # Paths to the .deploy files. Default: the only *.deploy file of the current folder, otherwise a menu.
+    [Parameter(Position = 1)][string[]] $DeployFile,
     [ValidateSet('test', 'rec', 'prod')][string[]] $Environment,
     [ValidateSet('major', 'minor', 'patch', 'overwrite')][string] $Change = 'minor',
     [switch] $NoTag,
@@ -34,11 +34,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $isOverwrite = $Change -eq 'overwrite'
 $knownEnvironments = @('test', 'rec', 'prod')
+$backupsToKeep = 10   # backups kept in bak\ on each server
 $commandDescriptions = [ordered]@{
     deploy  = 'bump, build, migrate, deliver, commit and tag'
     migrate = 'apply the pending database migrations only'
     doctor  = 'check settings, folders, servers and databases, change nothing'
-    restore = 'put a backup back on the servers (service, iis)'
+    restore = 'put a backup back on the servers'
 }
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
@@ -48,21 +49,27 @@ function Show-Help {
 Deployeur.ps1 - deploys, migrates, checks and restores the project described by a .deploy file
 
 USAGE
-  .\Deployeur.ps1 [[-Command] <deploy|migrate|doctor|restore>] [[-DeployFile] <file.deploy>] [options]
+  .\Deployeur.ps1 [[-Command] <deploy|migrate|doctor|restore>] [[-DeployFile] <file.deploy>[,...]] [options]
 
   A missing command, .deploy file, environment, server (restore) or backup is asked through a menu.
   Without a console (CI, redirected input) it is refused instead.
+
+  Several .deploy files run one after the other, each with its own version, commit and tags. A failure is
+  reported and the next file still runs; a summary ends the run, which fails if any file failed. Passwords and
+  the PROD confirmation are asked once for the whole run. Cancelling (q, no password) stops every file.
 
 COMMANDS
   deploy    Bump, build, migrate, deliver, commit and tag. See PIPELINE.
   migrate   Applies the pending database migrations only.
   doctor    Checks the .deploy file, project, tools, git, folders, servers and databases, and shows what deploy
             would do. Changes nothing. Checks every environment of the .deploy file unless -Environment is given.
-  restore   Puts a backup of bak\ back on the servers (service, iis): stop, back up the current files, replace,
-            start, verify. The database is not rolled back: migrations are forward only.
+  restore   Puts a backup of bak\ back on the servers (service, iis, application with servers): stop, back up
+            the current files, replace, start, verify. The database is not rolled back: migrations are forward only.
 
 PARAMETERS
-  -DeployFile <path>      .deploy file (JSON). Its name without extension is the id used in tags.
+  -DeployFile <list>      .deploy files (JSON). The name without extension is the id used in tags.
+                          Default: the only *.deploy file of the current folder, otherwise a menu (several allowed).
+                          -Environment and the other options apply to every file.
   -Environment <list>     test, rec, prod. Several allowed (not for restore), run in that order.
                           Each one must be defined in the "environments" section of the .deploy file.
   -Change <part>          deploy, doctor: major, minor (default), patch or overwrite.
@@ -75,14 +82,14 @@ PARAMETERS
                           existing version folder or package.
   -NoTag                  deploy: does not create or push tags. The bump is still committed and pushed.
   -Backup <name|latest>   restore: file name of the backup in bak\ (one server), or latest on each server.
-  -Server <list>          Restricts to these servers (they must be listed in the environment). application:
-                          only with "servers" and the {server} placeholder in deployPath.
   -h, -Help               Shows this help.
 
-  Remote types only (service, iis):
+  Environments with servers only (service, iis, application with "servers"):
+  -Server <list>          Restricts to these servers (they must be listed in the environment).
   -Credential <cred>      Account for every environment, instead of asking the password of "user".
   -CurrentIdentity        Connects with the current Windows identity, asks no password.
-  -KillBlocking           service: kills the processes still running from the folder instead of refusing.
+  -KillBlocking           service, application: kills the processes still running from the folder instead of
+                          refusing.
 
   -Yes                    Skips the prod confirmation (type PROD).
 
@@ -103,8 +110,9 @@ PIPELINE (deploy)
      a. Migrate the database, when the environment has one.
      b. Deliver:
          nuget       copy the .nupkg to the feed folder, or dotnet nuget push to an http(s) feed
-         application copy to deployPath ({version} placeholder allowed), once per server when
-                     "servers" is set ({server} placeholder, e.g. \\{server}\d$\Tools\App)
+         application copy to deployPath ({version} placeholder allowed)
+         application with "servers": per server, like a service with nothing to stop or start: refuse if a
+                     process runs from deployPath, back up into bak\, replace
          service/iis per server: stop, back up into bak\, replace, start, verify
   5. Commit and push the bump, if at least one environment was delivered. Otherwise the bump is undone.
   6. Tag {id}/{environment}/v{version} for each delivered environment, and push the tags.
@@ -113,6 +121,7 @@ EXAMPLES
   .\Deployeur.ps1
   .\Deployeur.ps1 deploy -Environment rec
   .\Deployeur.ps1 deploy Company.Worker.deploy -Environment test,rec -Change patch
+  .\Deployeur.ps1 deploy Company.Api.deploy,Company.Worker.deploy -Environment rec
   .\Deployeur.ps1 deploy Company.Api.deploy -Environment prod -Server srv-prod-01
   .\Deployeur.ps1 deploy Company.Desktop.deploy -Environment prod -Change overwrite -Yes
   .\Deployeur.ps1 migrate Company.Api.deploy -Environment test,rec
@@ -175,7 +184,7 @@ function Read-Choice([string] $Title, [object[]] $Items, [scriptblock] $Label = 
 
     while ($true) {
         $answer = "$(Read-Host "Choice ($hint, q = quit)")".Trim()
-        if ($answer -eq 'q') { throw 'Cancelled.' }
+        if ($answer -eq 'q') { throw [OperationCanceledException]::new('Cancelled.') }
         if (-not $answer -and $Default) { $answer = "$Default" }
         if ($Multiple -and $answer -eq 'a') { return $Items }
         $parts = @($answer -split ',' | ForEach-Object { $_.Trim() })
@@ -187,22 +196,28 @@ function Read-Choice([string] $Title, [object[]] $Items, [scriptblock] $Label = 
     }
 }
 
+# Asked once per run, even with several .deploy files.
+$script:prodConfirmed = $false
 function Confirm-Production([string[]] $envNames) {
-    if ($envNames -notcontains 'prod' -or $Yes) { return }
+    if ($envNames -notcontains 'prod' -or $Yes -or $script:prodConfirmed) { return }
     if (-not (Test-Interactive)) { throw 'Production included: add -Yes to confirm (no console to ask).' }
-    if ((Read-Host "`nProduction included. Type PROD to confirm") -ne 'PROD') { throw 'Cancelled.' }
+    if ((Read-Host "`nProduction included. Type PROD to confirm") -ne 'PROD') { throw [OperationCanceledException]::new('Cancelled.') }
+    $script:prodConfirmed = $true
 }
 
 # --- Settings and project ----------------------------------------------------------------------------------------
 
-function Find-DeployFile([string] $path) {
-    if ($path) {
-        if (-not (Test-Path $path -PathType Leaf)) { throw "Deploy file not found: $path" }
-        return (Resolve-Path $path).Path
+# All refused up front when one is missing: nothing runs on a typo.
+function Find-DeployFiles([string[]] $paths) {
+    if ($paths) {
+        foreach ($path in $paths) {
+            if (-not (Test-Path $path -PathType Leaf)) { throw "Deploy file not found: $path" }
+        }
+        return @($paths | ForEach-Object { (Resolve-Path $_).Path } | Select-Object -Unique)
     }
     $found = @(Get-ChildItem -Path (Get-Location) -Filter '*.deploy' -File | Where-Object Extension -eq '.deploy')
     if ($found.Count -eq 0) { throw "No .deploy file in $(Get-Location). Pass one with -DeployFile." }
-    (Read-Choice 'Deploy file' $found { $_.Name }).FullName
+    @(Read-Choice 'Deploy files' $found { $_.Name } -Multiple | ForEach-Object { $_.FullName })
 }
 
 # Checks what deploy.schema.json requires, so that a typo is refused before anything is built.
@@ -226,9 +241,9 @@ function Read-DeploySettings([string] $file) {
 
     $fields = switch ($json.type) {
         'nuget'       { @{ Required = @('deployPath'); Optional = @() } }
-        'application' { @{ Required = @('deployPath'); Optional = @('servers', 'database') } }
-        'service'     { @{ Required = @('servers', 'deployPath', 'logsPath', 'user', 'serviceName'); Optional = @('backupsToKeep', 'database') } }
-        'iis'         { @{ Required = @('servers', 'deployPath', 'logsPath', 'user', 'siteName', 'appPoolName', 'healthUrl'); Optional = @('backupsToKeep', 'database') } }
+        'application' { @{ Required = @('deployPath'); Optional = @('servers', 'user', 'logsPath', 'database') } }
+        'service'     { @{ Required = @('servers', 'deployPath', 'logsPath', 'user', 'serviceName'); Optional = @('database') } }
+        'iis'         { @{ Required = @('servers', 'deployPath', 'logsPath', 'user', 'siteName', 'appPoolName', 'healthUrl'); Optional = @('database') } }
     }
     $environments = [ordered]@{}
     foreach ($property in $json.environments.PSObject.Properties) {
@@ -243,13 +258,18 @@ function Read-DeploySettings([string] $file) {
             $empty = if ($required -eq 'servers') { @($value | Where-Object { $_ }).Count -eq 0 } else { -not "$value".Trim() }
             if ($empty) { throw "${leaf}: environments.$name.$required is required." }
         }
-        if ($null -ne $cfg.backupsToKeep -and $cfg.backupsToKeep -lt 1) { throw "${leaf}: environments.$name.backupsToKeep must be at least 1." }
         if ($json.type -eq 'iis' -and $cfg.healthUrl -notmatch '^https?://') { throw "${leaf}: environments.$name.healthUrl must be an http(s) URL." }
+        # application: with servers it is delivered like a service (WinRM, folder on the server), otherwise copied
+        # to a share.
         if ($json.type -eq 'application') {
-            $hasServers = @($cfg.servers | Where-Object { $_ }).Count -gt 0
-            $hasPlaceholder = $cfg.deployPath -like '*{server}*'
-            if ($hasServers -and -not $hasPlaceholder) { throw "${leaf}: environments.$name.deployPath must contain {server} when servers is set." }
-            if ($hasPlaceholder -and -not $hasServers) { throw "${leaf}: environments.$name.servers is required when deployPath contains {server}." }
+            if (@($cfg.servers | Where-Object { $_ }).Count -gt 0) {
+                if (-not "$($cfg.user)".Trim()) { throw "${leaf}: environments.$name.user is required when servers is set." }
+                if ($cfg.deployPath -like '*{version}*') { throw "${leaf}: environments.$name.deployPath can't contain {version} when servers is set: the folder is replaced, with a backup." }
+            }
+            else {
+                $serverOnly = @('user', 'logsPath' | Where-Object { $cfgNames -contains $_ })
+                if ($serverOnly.Count) { throw "${leaf}: environments.$name.$($serverOnly -join ', ') only applies with servers." }
+            }
         }
         if ($null -ne $cfg.database) {
             $dbNames = @($cfg.database.PSObject.Properties.Name)
@@ -461,12 +481,7 @@ function Get-Package([string] $output) {
 
 # --- Local delivery ----------------------------------------------------------------------------------------------
 
-# One target per server ({server} placeholder, application only), otherwise deployPath alone.
-function Get-LocalTargets($cfg, [string] $version) {
-    $path = $cfg.deployPath.Replace('{version}', $version)
-    if (-not $cfg.servers) { return @($path) }
-    @(Get-TargetServers $cfg | ForEach-Object { $path.Replace('{server}', $_) })
-}
+function Resolve-LocalTarget($cfg, [string] $version) { $cfg.deployPath.Replace('{version}', $version) }
 
 # Refusals of a local delivery that can be known before building.
 function Test-LocalTarget($settings, $cfg, [string] $target) {
@@ -607,34 +622,41 @@ function Invoke-Migrations($db, $credential, [object[]] $files) {
 
 # --- Credentials -------------------------------------------------------------------------------------------------
 
-# Asked once, up front. One prompt per account: environments sharing a user share the answer.
+# Asked once, up front. One prompt per account for the whole run: environments and .deploy files sharing an account
+# share the answer.
+$script:remoteCredentials = @{}
+$script:databaseCredentials = @{}
+
 function Get-RemoteCredentials([string[]] $envNames) {
     $byEnvironment = @{}
-    if (-not $isRemote -or $CurrentIdentity) { return $byEnvironment }
-    $byUser = @{}
+    if ($CurrentIdentity) { return $byEnvironment }
     foreach ($name in $envNames) {
+        if (-not (Test-RemoteEnvironment $settings.Environments[$name])) { continue }
         if ($Credential) { $byEnvironment[$name] = $Credential; continue }
         $user = $settings.Environments[$name].user
-        if (-not $byUser.ContainsKey($user)) {
-            $byUser[$user] = Get-Credential -UserName $user -Message "Deployment account for $($name.ToUpper())"
-            if (-not $byUser[$user]) { throw 'Cancelled: no credential given.' }
+        if (-not $script:remoteCredentials.ContainsKey($user)) {
+            $answer = Get-Credential -UserName $user -Message "Deployment account for $($name.ToUpper())"
+            if (-not $answer) { throw [OperationCanceledException]::new('Cancelled: no credential given.') }
+            $script:remoteCredentials[$user] = $answer
         }
-        $byEnvironment[$name] = $byUser[$user]
+        $byEnvironment[$name] = $script:remoteCredentials[$user]
     }
     $byEnvironment
 }
 
+# Keyed by server and login: the same login name on two servers may have two passwords.
 function Get-DatabaseCredentials([string[]] $envNames) {
     $byEnvironment = @{}
-    $byUser = @{}
     foreach ($name in $envNames) {
         $db = $settings.Environments[$name].database
         if (-not $db -or -not $db.user) { continue }
-        if (-not $byUser.ContainsKey($db.user)) {
-            $byUser[$db.user] = Get-Credential -UserName $db.user -Message "SQL account for $($name.ToUpper()) ($($db.server)/$($db.name))"
-            if (-not $byUser[$db.user]) { throw 'Cancelled: no credential given.' }
+        $key = "$($db.server)|$($db.user)"
+        if (-not $script:databaseCredentials.ContainsKey($key)) {
+            $answer = Get-Credential -UserName $db.user -Message "SQL account for $($name.ToUpper()) ($($db.server)/$($db.name))"
+            if (-not $answer) { throw [OperationCanceledException]::new('Cancelled: no credential given.') }
+            $script:databaseCredentials[$key] = $answer
         }
-        $byEnvironment[$name] = $byUser[$db.user]
+        $byEnvironment[$name] = $script:databaseCredentials[$key]
     }
     $byEnvironment
 }
@@ -712,10 +734,9 @@ function Invoke-LocalChecks([string[]] $envNames, [string] $version, $layout, $t
                 $targets -join ', '
             }
         }
-        if (-not $isRemote) {
-            foreach ($target in (Get-LocalTargets $cfg $version)) {
-                Invoke-Check $envName 'Target' { Test-LocalTarget $settings $cfg $target; $target }
-            }
+        if (-not (Test-RemoteEnvironment $cfg)) {
+            $target = Resolve-LocalTarget $cfg $version
+            Invoke-Check $envName 'Target' { Test-LocalTarget $settings $cfg $target; $target }
         }
         if ($createTags) {
             Invoke-Check $envName 'Tag' {
@@ -740,10 +761,21 @@ function Get-TargetServers($cfg) {
     @($cfg.servers | Where-Object { -not $Server -or $Server -contains $_ })
 }
 
+# service and iis always; application when it lists servers (otherwise it is copied to a share).
+function Test-RemoteEnvironment($cfg) {
+    # Not @($cfg.servers).Count: @($null) has one element.
+    (@('service', 'iis') -contains $settings.Type) -or ($settings.Type -eq 'application' -and @($cfg.servers | Where-Object { $_ }).Count -gt 0)
+}
+
 function New-RemoteSession([string] $computer, $credential) {
     $connection = @{ ComputerName = $computer }
     if ($credential) { $connection.Credential = $credential }
     New-PSSession @connection
+}
+
+function Get-RemoteStepsText {
+    if ($settings.Type -eq 'application') { return 'check processes, backup, replace' }
+    'stop, backup, replace, start'
 }
 
 # First arguments of $remoteDeploy and $remoteDoctor.
@@ -751,19 +783,33 @@ function Get-RemoteArguments($cfg) {
     @($settings.Type, $cfg.deployPath, $cfg.logsPath, $cfg.serviceName, $cfg.siteName, $cfg.appPoolName, $cfg.healthUrl, $project.AssemblyName)
 }
 
-# Deploy (archive = package sent to a temp folder) and restore (archive = a backup of bak\) share the same steps.
+# Deploy and restore share the same steps. Deploy: $archive is the package sent to a temp folder. Restore: $archive
+# is the file name of a backup in bak\. Said explicitly: comparing paths fails on 8.3 names (NICOLA~1), and a restore
+# taken for a deploy would delete bak\ as the package's temp folder.
 $remoteDeploy = {
-    param($type, $root, $logsPath, $serviceName, $siteName, $appPoolName, $healthUrl, $assemblyName, $archive, $backupsToKeep, $killBlocking)
+    param($type, $root, $logsPath, $serviceName, $siteName, $appPoolName, $healthUrl, $assemblyName, $archive, $isRestore, $backupsToKeep, $killBlocking)
     $ErrorActionPreference = 'Stop'
     $root = $root.TrimEnd('\')
     $bak = Join-Path $root 'bak'
-    $isRestore = $archive.StartsWith("$bak\", [StringComparison]::OrdinalIgnoreCase)
+    $archiveName = Split-Path $archive -Leaf
+    if ($isRestore) { $archive = Join-Path $bak $archiveName }
     $7z = 'C:\Program Files\7-Zip\7z.exe'
-    $hint = "Logs: $logsPath. Backup of the previous version: $bak."
+    $hint = "Backup of the previous version: $bak."
+    if ($logsPath) { $hint = "Logs: $logsPath. $hint" }
 
+    # application: nothing to start, the files are only replaced.
     function Start-Target {
         if ($type -eq 'iis') { Start-WebAppPool -Name $appPoolName; Start-Website -Name $siteName }
-        else { Start-Service -Name $serviceName }
+        elseif ($type -eq 'service') { Start-Service -Name $serviceName }
+    }
+    # A process just stopped can take a few seconds to exit: give it 15 s.
+    function Get-BlockingProcesses {
+        $deadline = (Get-Date).AddSeconds(15)
+        while ($true) {
+            $found = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) })
+            if ($found.Count -eq 0 -or (Get-Date) -gt $deadline) { return $found }
+            Start-Sleep -Seconds 1
+        }
     }
     function Get-RecentErrors {
         $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-3) } -MaxEvents 5 -ErrorAction SilentlyContinue |
@@ -788,6 +834,19 @@ $remoteDeploy = {
             Start-Sleep -Seconds 1
         }
     }
+    elseif ($type -eq 'application') {
+        # Nothing to stop: the app must not be running from the folder. The folder is created on the first deploy.
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        $binary = Join-Path $root "$assemblyName.exe"
+        if (-not (Test-Path $binary)) { $binary = Join-Path $root "$assemblyName.dll" }
+        $blocking = @(Get-BlockingProcesses)
+        if ($blocking.Count -gt 0) {
+            $names = ($blocking | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', '
+            if (-not $killBlocking) { throw "Running from '$root': $names. Nothing changed. Close them, or rerun with -KillBlocking." }
+            $blocking | Stop-Process -Force
+            Start-Sleep -Seconds 2
+        }
+    }
     else {
         $definition = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
         if (-not $definition) { throw "Service '$serviceName' not found. Nothing changed." }
@@ -801,13 +860,8 @@ $remoteDeploy = {
             try { $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90)) }
             catch { throw "Service '$serviceName' did not stop within 90 s. Nothing changed." }
         }
-        # The service can report Stopped while its process, or its children, still exit: give them 15 s.
-        $deadline = (Get-Date).AddSeconds(15)
-        while ($true) {
-            $blocking = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) })
-            if ($blocking.Count -eq 0 -or (Get-Date) -gt $deadline) { break }
-            Start-Sleep -Seconds 1
-        }
+        # The service can report Stopped while its process, or its children, still exit.
+        $blocking = @(Get-BlockingProcesses)
         if ($blocking.Count -gt 0) {
             $names = ($blocking | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', '
             if (-not $killBlocking) {
@@ -848,13 +902,14 @@ $remoteDeploy = {
                 }
                 finally { $zipArchive.Dispose() }
             }
-            Get-ChildItem $bak -File -Filter 'backup_*' | Where-Object FullName -ne $archive |
+            Get-ChildItem $bak -File -Filter 'backup_*' | Where-Object { -not $isRestore -or $_.Name -ne $archiveName } |
                 Sort-Object LastWriteTime -Descending | Select-Object -Skip $backupsToKeep | Remove-Item -Force
         }
     }
     catch {
         Start-Target
-        throw "Backup failed: $($_.Exception.Message) Restarted, nothing changed."
+        $restarted = if ($type -eq 'application') { '' } else { 'Restarted, ' }
+        throw "Backup failed: $($_.Exception.Message) ${restarted}nothing changed."
     }
 
     # 4. Remove the old files. bak stays. The machine override (appsettings.<machine>.json) stays on a deploy, the
@@ -875,9 +930,12 @@ $remoteDeploy = {
         }
     }
     catch { throw "Replacing the files failed: $($_.Exception.Message) $hint" }
-    if (-not $isRestore) { Remove-Item (Split-Path $archive) -Recurse -Force }
+    # Only the temp folder made for the package (deploy_<guid>), never anything else.
+    $packageFolder = Split-Path $archive
+    if (-not $isRestore -and (Split-Path $packageFolder -Leaf) -like 'deploy_*') { Remove-Item $packageFolder -Recurse -Force }
 
     # 6. Start and verify.
+    if ($type -eq 'application') { return "files replaced in $root" }
     if ($type -eq 'iis') {
         try { Start-Target } catch { throw "Could not start site '$siteName': $($_.Exception.Message) $hint" }
         # A pool starts on the first request: the probe triggers it and proves the site answers.
@@ -906,14 +964,26 @@ $remoteDoctor = {
     $binary = $null
     function Out-Check([string] $name, [string] $status, [string] $detail) { [pscustomobject]@{ Name = $name; Status = $status; Detail = $detail } }
 
-    if (Test-Path $root -PathType Container) { Out-Check 'Deploy folder' 'ok' $root } else { Out-Check 'Deploy folder' 'fail' "$root not found" }
-    if (Test-Path $logsPath -PathType Container) { Out-Check 'Logs folder' 'ok' $logsPath } else { Out-Check 'Logs folder' 'warn' "$logsPath not found" }
+    if (Test-Path $root -PathType Container) { Out-Check 'Deploy folder' 'ok' $root }
+    elseif ($type -eq 'application') { Out-Check 'Deploy folder' 'warn' "$root not found: created on the first deploy" }
+    else { Out-Check 'Deploy folder' 'fail' "$root not found" }
+    if ($logsPath) {
+        if (Test-Path $logsPath -PathType Container) { Out-Check 'Logs folder' 'ok' $logsPath } else { Out-Check 'Logs folder' 'warn' "$logsPath not found" }
+    }
 
     $backups = @(Get-ChildItem (Join-Path $root 'bak') -File -Filter 'backup_*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
     if ($backups.Count) { Out-Check 'Backups' 'ok' "$($backups.Count), latest $($backups[0].Name)" }
     else { Out-Check 'Backups' 'warn' 'none: nothing to restore before the next deploy' }
     if (Test-Path 'C:\Program Files\7-Zip\7z.exe') { Out-Check '7-Zip' 'ok' 'found' }
     else { Out-Check '7-Zip' 'warn' 'not found: backups use .NET zip (slower, bigger)' }
+
+    if ($type -eq 'application') {
+        $running = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) })
+        if ($running.Count) { Out-Check 'Processes' 'warn' "running from the folder, a deploy refuses unless -KillBlocking: $(($running | ForEach-Object { "$($_.Name) ($($_.Id))" }) -join ', ')" }
+        else { Out-Check 'Processes' 'ok' 'none running from the folder' }
+        $binary = Join-Path $root "$assemblyName.exe"
+        if (-not (Test-Path $binary)) { $binary = Join-Path $root "$assemblyName.dll" }
+    }
 
     $drive = Split-Path $root -Qualifier
     $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'"
@@ -938,7 +1008,7 @@ $remoteDoctor = {
         if ($etat -eq 'ok') { Out-Check 'Health' 'ok' "$healthUrl etat = ok" } else { Out-Check 'Health' 'warn' "${healthUrl}: $etat" }
         $binary = Join-Path $root "$assemblyName.dll"
     }
-    else {
+    elseif ($type -eq 'service') {
         $definition = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
         if (-not $definition) { Out-Check 'Service' 'fail' "'$serviceName' not found" }
         else {
@@ -959,7 +1029,6 @@ $remoteBackups = {
 function Publish-Remote([string] $envName, $cfg, [string] $package, $credential) {
     $zip = Join-Path $script:work "$envName.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($package, $zip, 'Optimal', $false)
-    $keep = if ($cfg.backupsToKeep) { [int]$cfg.backupsToKeep } else { 5 }
     # One server after the other, stop at the first failure: the next ones keep running the previous version.
     foreach ($target in (Get-TargetServers $cfg)) {
         Write-Host "[$envName/$target] sending the package..."
@@ -971,8 +1040,8 @@ function Publish-Remote([string] $envName, $cfg, [string] $package, $credential)
                 Join-Path $folder 'package.zip'
             }
             Copy-Item $zip -Destination $remoteZip -ToSession $session
-            Write-Host "[$envName/$target] stop, backup, replace, start..."
-            $arguments = (Get-RemoteArguments $cfg) + @($remoteZip, $keep, [bool]$KillBlocking)
+            Write-Host "[$envName/$target] $(Get-RemoteStepsText)..."
+            $arguments = (Get-RemoteArguments $cfg) + @($remoteZip, $false, $backupsToKeep, [bool]$KillBlocking)
             $result = Invoke-Command -Session $session -ScriptBlock $remoteDeploy -ArgumentList $arguments
             Write-Host "[$envName/$target] OK: $result" -ForegroundColor Green
         }
@@ -997,12 +1066,16 @@ function Write-Plan([string[]] $envNames, [string] $version, $layout, $tags, [bo
     Write-Host "  Config   : $(if ($layout) { $layout.Format -f '<env>' } else { 'none staged' })"
     foreach ($name in $envNames) {
         $cfg = $settings.Environments[$name]
-        if ($isRemote) {
-            $what = if ($settings.Type -eq 'iis') { "site $($cfg.siteName), pool $($cfg.appPoolName), $($cfg.healthUrl)" } else { "service $($cfg.serviceName)" }
+        if (Test-RemoteEnvironment $cfg) {
+            $what = switch ($settings.Type) {
+                'iis'         { "site $($cfg.siteName), pool $($cfg.appPoolName), $($cfg.healthUrl)" }
+                'service'     { "service $($cfg.serviceName)" }
+                'application' { 'files only, nothing started' }
+            }
             $user = if ($account) { $account } else { $cfg.user }
             Write-Host "  $($name.PadRight(9)): $((Get-TargetServers $cfg) -join ', ') - $($cfg.deployPath) - $what - as $user"
         }
-        else { Write-Host "  $($name.PadRight(9)): $((Get-LocalTargets $cfg $version) -join ', ')" }
+        else { Write-Host "  $($name.PadRight(9)): $(Resolve-LocalTarget $cfg $version)" }
         if ($cfg.database) { Write-Host "  $(' ' * 9)  database $($cfg.database.server)/$($cfg.database.name), migrations from $($settings.MigrationsPath)" }
     }
     Write-Host "  Tags     : $(if ($createTags) { $tags.Values -join ', ' } else { 'none' })"
@@ -1069,12 +1142,10 @@ function Invoke-Deploy {
                 }
                 # Before delivery: the new version may need the new schema, the old one keeps working with it.
                 if ($cfg.database) { Invoke-Migrations $cfg.database $dbCredentials[$name] $migrations }
-                if ($isRemote) { Publish-Remote $name $cfg $source $credentials[$name] }
+                if (Test-RemoteEnvironment $cfg) { Publish-Remote $name $cfg $source $credentials[$name] }
                 else {
-                    # One target after the other, stop at the first failure, as for remote servers.
-                    foreach ($target in (Get-LocalTargets $cfg $version)) {
-                        Write-Host "OK: $(Publish-Local $settings $project $cfg $source $version $target)" -ForegroundColor Green
-                    }
+                    $target = Resolve-LocalTarget $cfg $version
+                    Write-Host "OK: $(Publish-Local $settings $project $cfg $source $version $target)" -ForegroundColor Green
                 }
                 $delivered += $name
             }
@@ -1200,10 +1271,11 @@ function Invoke-Doctor {
     Write-Step 'Local'
     Invoke-LocalChecks $environments $version $layout $tags $createTags
 
-    if ($isRemote) {
+    $remoteEnvironments = @($environments | Where-Object { Test-RemoteEnvironment $settings.Environments[$_] })
+    if ($remoteEnvironments.Count) {
         Write-Step 'Servers'
-        $credentials = Get-RemoteCredentials $environments
-        foreach ($name in $environments) {
+        $credentials = Get-RemoteCredentials $remoteEnvironments
+        foreach ($name in $remoteEnvironments) {
             $cfg = $settings.Environments[$name]
             foreach ($computer in (Get-TargetServers $cfg)) { Test-RemoteServer $name $cfg $computer $credentials[$name] }
         }
@@ -1221,7 +1293,7 @@ function Invoke-Doctor {
     $passed = $script:checks.Count - $failed - $warned
     $color = if ($failed) { 'Red' } elseif ($warned) { 'Yellow' } else { 'Green' }
     Write-Host "`nDoctor: $passed ok, $warned warning(s), $failed failure(s). Nothing changed." -ForegroundColor $color
-    if ($failed) { exit 1 }
+    if ($failed) { throw "doctor: $failed failure(s)." }
 }
 
 function Invoke-Restore {
@@ -1263,11 +1335,10 @@ function Invoke-Restore {
         Confirm-Production @($name)
 
         # One server after the other, stop at the first failure, as a deploy does.
-        $keep = if ($cfg.backupsToKeep) { [int]$cfg.backupsToKeep } else { 5 }
         foreach ($computer in $chosen.Keys) {
             Write-Step "Restore $($chosen[$computer].Name) on $name/$computer"
-            Write-Host "[$name/$computer] stop, backup, replace, start..."
-            $arguments = (Get-RemoteArguments $cfg) + @($chosen[$computer].FullName, $keep, [bool]$KillBlocking)
+            Write-Host "[$name/$computer] $(Get-RemoteStepsText)..."
+            $arguments = (Get-RemoteArguments $cfg) + @($chosen[$computer].Name, $true, $backupsToKeep, [bool]$KillBlocking)
             $result = Invoke-Command -Session $sessions[$computer] -ScriptBlock $remoteDeploy -ArgumentList $arguments
             Write-Host "[$name/$computer] OK: $result" -ForegroundColor Green
         }
@@ -1284,41 +1355,78 @@ if (-not $Command) {
     $Command = Read-Choice 'Command' @($commandDescriptions.Keys) { '{0,-8} {1}' -f $_, $commandDescriptions[$_] }
 }
 
-$settings = Read-DeploySettings (Find-DeployFile $DeployFile)
-$script:repoDir = $settings.Directory
-$isRemote = @('service', 'iis') -contains $settings.Type
-$project = Get-ProjectInfo $settings
-
-if ($Command -eq 'restore' -and -not $isRemote) {
-    throw "restore only applies to service and iis: $($settings.Type) has no backup ({version} folders keep the previous versions)."
-}
-if ($Server -and -not $isRemote -and $settings.Type -ne 'application') { throw '-Server only applies to application, service and iis.' }
 if ($Credential -and $CurrentIdentity) { throw '-Credential and -CurrentIdentity cannot be used together.' }
 if ($Backup -and $Command -ne 'restore') { throw '-Backup only applies to restore.' }
 
-# Environments: the ones asked, otherwise every one for doctor, otherwise a menu.
-$candidates = @($knownEnvironments | Where-Object { $settings.Environments.Contains($_) })
-if ($Command -eq 'migrate') {
-    $candidates = @($candidates | Where-Object { $settings.Environments[$_].database })
-    if ($candidates.Count -eq 0) { throw "No environment of $($settings.Id).deploy has a database." }
-}
-if ($Environment) {
-    foreach ($name in $Environment) {
-        if ($candidates -notcontains $name) {
-            if ($Command -eq 'migrate' -and $settings.Environments.Contains($name)) { throw "Environment '$name' has no database in $($settings.Id).deploy." }
-            throw "Environment '$name' is not defined in $($settings.Id).deploy."
-        }
+# Runs the command for one .deploy file. The functions above read $settings, $project and $environments from the
+# script scope.
+function Invoke-DeployFile([string] $file) {
+    $script:checks.Clear()
+    $script:settings = Read-DeploySettings $file
+    $script:repoDir = $settings.Directory
+    $script:project = Get-ProjectInfo $settings
+    $definedNames = @($knownEnvironments | Where-Object { $settings.Environments.Contains($_) })
+    $remoteNames = @($definedNames | Where-Object { Test-RemoteEnvironment $settings.Environments[$_] })
+
+    if ($Server -and $remoteNames.Count -eq 0) { throw "-Server only applies to environments with servers (none in $($settings.Id).deploy)." }
+
+    # Environments: the ones asked, otherwise every one for doctor, otherwise a menu.
+    $candidates = $definedNames
+    if ($Command -eq 'migrate') {
+        $candidates = @($candidates | Where-Object { $settings.Environments[$_].database })
+        if ($candidates.Count -eq 0) { throw "No environment of $($settings.Id).deploy has a database." }
     }
-    $environments = @($knownEnvironments | Where-Object { $Environment -contains $_ })   # always test, rec, prod order
+    # Backups exist only where files are replaced on servers.
+    if ($Command -eq 'restore') {
+        $candidates = $remoteNames
+        if ($candidates.Count -eq 0) { throw "restore needs servers: no environment of $($settings.Id).deploy has any ({version} folders keep the previous versions)." }
+    }
+    if ($Environment) {
+        foreach ($name in $Environment) {
+            if ($candidates -notcontains $name) {
+                if ($Command -eq 'migrate' -and $settings.Environments.Contains($name)) { throw "Environment '$name' has no database in $($settings.Id).deploy." }
+                if ($Command -eq 'restore' -and $settings.Environments.Contains($name)) { throw "Environment '$name' has no servers in $($settings.Id).deploy: nothing to restore." }
+                throw "Environment '$name' is not defined in $($settings.Id).deploy."
+            }
+        }
+        $script:environments = @($knownEnvironments | Where-Object { $Environment -contains $_ })   # always test, rec, prod order
+    }
+    elseif ($Command -eq 'doctor') { $script:environments = $candidates }
+    else { $script:environments = @(Read-Choice "Environment of $($settings.Id)" $candidates -Multiple:($Command -ne 'restore')) }
+    if ($Command -eq 'restore' -and $environments.Count -ne 1) { throw 'restore takes one environment at a time.' }
+
+    switch ($Command) {
+        'deploy'  { Invoke-Deploy }
+        'migrate' { Invoke-Migrate }
+        'doctor'  { Invoke-Doctor }
+        'restore' { Invoke-Restore }
+    }
 }
-elseif ($Command -eq 'doctor') { $environments = $candidates }
-else { $environments = @(Read-Choice 'Environment' $candidates -Multiple:($Command -ne 'restore')) }
-if ($Command -eq 'restore' -and $environments.Count -ne 1) { throw 'restore takes one environment at a time.' }
 
+# One file after the other. A failure is reported and the next file still runs; a cancel stops everything.
+$files = @(Find-DeployFiles $DeployFile)
+$results = [ordered]@{}
+foreach ($file in $files) {
+    $leaf = Split-Path $file -Leaf
+    if ($files.Count -gt 1) { Write-Host "`n##### $leaf #####" -ForegroundColor Magenta }
+    try {
+        Invoke-DeployFile $file
+        $results[$leaf] = $null
+    }
+    catch {
+        if ($_.Exception -is [OperationCanceledException]) { throw }
+        if ($files.Count -eq 1) { throw }
+        Write-Host "`n$leaf FAILED: $($_.Exception.Message)" -ForegroundColor Red
+        $results[$leaf] = $_.Exception.Message
+    }
+}
 
-switch ($Command) {
-    'deploy'  { Invoke-Deploy }
-    'migrate' { Invoke-Migrate }
-    'doctor'  { Invoke-Doctor }
-    'restore' { Invoke-Restore }
+if ($files.Count -gt 1) {
+    Write-Host "`n##### Summary: $Command #####" -ForegroundColor Magenta
+    foreach ($leaf in $results.Keys) {
+        if ($null -eq $results[$leaf]) { Write-Host "  [OK  ] $leaf" -ForegroundColor Green }
+        else { Write-Host "  [FAIL] ${leaf}: $($results[$leaf])" -ForegroundColor Red }
+    }
+    $failedCount = @($results.Values | Where-Object { $null -ne $_ }).Count
+    if ($failedCount) { throw "$failedCount of $($files.Count) deploy files failed." }
 }

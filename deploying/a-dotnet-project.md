@@ -6,6 +6,7 @@ Script: [Deployeur.ps1](Deployeur.ps1). Settings format: [deploy.schema.json](de
 .\Deployeur.ps1                                   # menus for everything
 .\Deployeur.ps1 doctor                            # check before the first deploy
 .\Deployeur.ps1 deploy -Environment rec
+.\Deployeur.ps1 deploy Company.Api.deploy,Company.Worker.deploy -Environment rec   # several files
 .\Deployeur.ps1 restore -Environment prod -Backup latest
 .\Deployeur.ps1 -h                                # every option
 ```
@@ -19,8 +20,8 @@ Script: [Deployeur.ps1](Deployeur.ps1). Settings format: [deploy.schema.json](de
 - **`nuget`** (package)
     - Target: nuget feed
     - No config files
-- **`application`** (app or dlls copied to a share)
-    - Target: network share, or one share per server with `servers` and the `{server}` placeholder (tools or services run on several servers)
+- **`application`** (app, tool or dlls)
+    - Target: network share; or, with `servers`, a folder on each server through WinRM, like a `service` with nothing to stop or start (tools run on several servers, by scheduled tasks for example)
     - Config files: `App.test.config`, `App.rec.config`, `App.prod.config`, copied over `App.config`
     - Self-contained (optional): `"selfContained": true` ships the .NET runtime with the app, so the machines running it need no .NET install. `runtime` picks the target (default `win-x64`). SDK-style projects only.
 - **`service`** (remote Windows service)
@@ -37,11 +38,15 @@ A missing argument (command, `.deploy` file, environment, server, backup) is ask
 - **`migrate`**: applies the pending [database migrations](#database-migrations) only.
 - **`doctor`**: checks everything a deploy needs and shows what it would do. Changes nothing. All environments by default.
     - Local: `.deploy` file, project and version, build tool, git (version file clean, tags free), config files, target folders, migration scripts.
-    - Servers (`service` / `iis`): WinRM, session with the account, deploy and logs folders, service or site and pool pointing to the deploy folder, health URL, backups, 7-Zip, free space, running version.
+    - Servers (`service` / `iis` / `application` with `servers`): WinRM, session with the account, deploy and logs folders, service or site and pool pointing to the deploy folder, health URL, processes running from the folder (`application`), backups, 7-Zip, free space, running version.
     - Databases: connection, pending migrations, applied scripts missing from the folder.
-- **`restore`** (`service` / `iis` only): puts a backup of `bak\` back. Same steps as a remote [deliver](#deliver-step-4b), with the backup as package: the current files are backed up first, so a restore can itself be undone. The database is **not** rolled back (forward-only migrations).
+- **`restore`** (environments with servers only: `service`, `iis`, `application` with `servers`): puts a backup of `bak\` back. Same steps as a remote [deliver](#deliver-step-4b), with the backup as package: the current files are backed up first, so a restore can itself be undone. The database is **not** rolled back (forward-only migrations).
 
 ## Command parameters
+- **`DeployFile`** (multiple values allowed)
+    - Run one after the other, each with its own version, commit and tags.
+    - A failure is reported and the next file still runs. A summary ends the run, which fails if any file failed.
+    - Passwords and the PROD confirmation are asked once for the whole run. Cancelling stops every file.
 - **`Environment`** (multiple values allowed, one for `restore`)
     - Values: `test`, `rec`, `prod`
     - Each value must be defined in the `environments` section of the `.deploy` file, otherwise the run is refused.
@@ -81,19 +86,21 @@ The format is a property of the project, set by `dayVersionFormat` (default `fal
     - Create one tag per **successfully deployed** environment
 
 ## Deliver (step 4.b)
-- Local (`nuget`, `application`):
-    1. Resolve `deployPath`, replacing `{version}`, and `{server}` once per server when `servers` is set.
+- Local (`nuget`, `application` without `servers`):
+    1. Resolve `deployPath`, replacing `{version}`.
     2. Refuse if the version already exists, unless `Change` is `overwrite`.
-    3. Copy or push, one target after the other.
-- Remote (`service` / `iis`), per server, in order:
+    3. Copy or push.
+- Remote (`service`, `iis`, `application` with `servers`), per server, in order:
     1. Open a WinRM session as `user`.
     2. **Stop**
         - `service`: stop the service (90 s max). If a process still runs from this folder 15 s later, restart the service and refuse (`KillBlocking` kills it instead).
         - `iis`: stop the site, then the pool (90 s max).
-    3. **Back up** the whole folder into `bak\backup_{date}_v{running version}` (7z, or .NET zip if 7-Zip is missing). Keep the last `backupsToKeep` backups.
+        - `application`: nothing to stop. If a process runs from this folder 15 s later, refuse (`KillBlocking` kills it instead). The folder is created on the first deploy.
+    3. **Back up** the whole folder into `bak\backup_{date}_v{running version}` (7z, or .NET zip if 7-Zip is missing). Keep the last 10 backups.
     4. **Remove** the old files, excluding `bak\`.
     5. **Send**: compress the staged package, transfer it, uncompress it on the server.
     6. **Start and verify**
+        - `application`: nothing to start.
         - `service`: start, wait for Running, wait 10 s, check it is still Running. On failure, show the Application event log errors, the `logsPath` folder and the backup path.
         - `iis`: start the pool, then the site. Poll `healthUrl` (10 tries) until `etat = ok`. On failure, show the `logsPath` folder and the backup path.
 
@@ -108,7 +115,6 @@ Follows the [database standard](../writting/database.md). SQL Server only.
 - Connection: from the machine running the script.
     - With `user` (a SQL login): its password is asked once at run time, never stored.
     - Without `user`: the current Windows identity (integrated security).
-    - A Windows account (`DOMAIN\svc`) can't be given as `user`: run the script as that account (`runas /user:DOMAIN\svc powershell`) and omit `user`.
 - Migrations run before the new version is delivered: write them so that the **previous version still works** with the new schema. This is also what makes a `restore` safe.
 
 # 3. JSON schema
@@ -162,13 +168,22 @@ Version example: `1.26.1119.0`. Tag: `Company.Desktop/prod/v1.26.1119.0`
   "targetPath": "src/Company.Tools/Company.Tools.csproj",
   "selfContained": true,
   "environments": {
-    "rec":  { "servers": ["srv-rec-01"], "deployPath": "\\\\{server}\\d$\\Tools\\Company.Tools" },
-    "prod": { "servers": ["srv-prod-01", "srv-prod-02"], "deployPath": "\\\\{server}\\d$\\Tools\\Company.Tools" }
+    "rec": {
+      "servers": ["srv-rec-01"],
+      "deployPath": "D:\\Tools\\Company.Tools",
+      "user": "DOMAIN\\svc-deploy-rec"
+    },
+    "prod": {
+      "servers": ["srv-prod-01", "srv-prod-02"],
+      "deployPath": "D:\\Tools\\Company.Tools",
+      "logsPath": "D:\\Logs\\Company.Tools",
+      "user": "DOMAIN\\svc-deploy-prod"
+    }
   }
 }
 ```
 
-Published self-contained for `win-x64` (the servers need no .NET install), then copied to `\\srv-prod-01\d$\Tools\Company.Tools`, then `\\srv-prod-02\d$\Tools\Company.Tools`. Nothing is stopped: a running process may lock files, the copy then fails on the version check.
+Published self-contained for `win-x64` (the servers need no .NET install), then delivered to `D:\Tools\Company.Tools` on `srv-prod-01`, then `srv-prod-02`, with a backup in `bak\` on each. Refused while the tool runs from that folder (a scheduled task, for example): wait for it, or use `KillBlocking`.
 
 ## Windows service (`Company.Worker.deploy`)
 
@@ -183,8 +198,7 @@ Published self-contained for `win-x64` (the servers need no .NET install), then 
       "deployPath": "D:\\Services\\Worker",
       "logsPath": "D:\\Logs\\Worker",
       "serviceName": "CompanyWorker",
-      "user": "DOMAIN\\svc-deploy-test",
-      "backupsToKeep": 3
+      "user": "DOMAIN\\svc-deploy-test"
     },
     "prod": {
       "servers": ["srv-prod-01", "srv-prod-02"],
@@ -192,7 +206,6 @@ Published self-contained for `win-x64` (the servers need no .NET install), then 
       "logsPath": "D:\\Logs\\Worker",
       "serviceName": "CompanyWorker",
       "user": "DOMAIN\\svc-deploy-prod",
-      "backupsToKeep": 5,
       "database": { "server": "sql-prod-01", "name": "Worker", "user": "deploy_worker" }
     }
   }
@@ -225,8 +238,7 @@ Version example (`dayVersionFormat` omitted, so `false`): `2.0.3`. Tag: `Company
       "siteName": "Company.Api",
       "appPoolName": "Company.Api",
       "healthUrl": "https://api.company.local/health",
-      "user": "DOMAIN\\svc-deploy-prod",
-      "backupsToKeep": 5
+      "user": "DOMAIN\\svc-deploy-prod"
     }
   }
 }

@@ -121,15 +121,25 @@
       "type": "object",
       "properties": {
         "deployPath": {
-          "description": "Share. Can contain {version}, and must contain {server} when servers is set (e.g. \\\\{server}\\d$\\Tools\\App).",
+          "description": "Without servers: share, can contain {version}. With servers: folder on each server (e.g. D:\\Tools\\App), no {version}.",
           "type": "string",
           "minLength": 1
         },
-        "servers": { "$ref": "#/$defs/servers", "description": "Copies once per server, replacing {server} in deployPath." },
+        "servers": { "$ref": "#/$defs/servers", "description": "Delivers through WinRM, like a service with nothing to stop or start." },
+        "user": { "description": "With servers: account used to connect. No password here.", "type": "string", "minLength": 1 },
+        "logsPath": { "description": "With servers: folder of the logs on the server, shown when the delivery fails.", "type": "string", "minLength": 1 },
         "database": { "$ref": "#/$defs/database" }
       },
       "required": ["deployPath"],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": { "required": ["servers"] },
+      "then": {
+        "required": ["user"],
+        "properties": { "deployPath": { "not": { "pattern": "\\{version\\}" } } }
+      },
+      "else": {
+        "not": { "anyOf": [{ "required": ["user"] }, { "required": ["logsPath"] }] }
+      }
     },
     "remoteEnvironment": {
       "type": "object",
@@ -138,7 +148,6 @@
         "deployPath": { "description": "Folder of the binaries on the server.", "type": "string", "minLength": 1 },
         "logsPath": { "description": "Folder of the logs on the server. Shown when start or verification fails.", "type": "string", "minLength": 1 },
         "user": { "description": "Account used to update and start. No password here.", "type": "string", "minLength": 1 },
-        "backupsToKeep": { "type": "integer", "minimum": 1, "default": 5 },
         "database": { "$ref": "#/$defs/database" }
       },
       "required": ["servers", "deployPath", "logsPath", "user"]
