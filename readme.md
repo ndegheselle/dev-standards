@@ -11,19 +11,25 @@ Start with [code](writting/code.md), the other standards build on it.
 ## Using these standards in a project
 Link this repository from the project's readme or `CLAUDE.md`. Don't copy the rules: one source of truth.
 
-As a submodule :
-```bash
-git submodule add https://github.com/ndegheselle/dev-standards.git standards
-git clone --recurse-submodules
-git submodule update --remote
-git submodule update --init
-```
-
-Then in the project's `CLAUDE.MD` :
+Reference the raw GitHub files, nothing to clone or update locally. In the project's `CLAUDE.md` :
 ```md
 ## Standards
-@standards/writting/coding.md
-@standards/writting/database.md
-@standards/writting/documentation.md
+Before writing code, tests or docs, fetch and follow the relevant standard:
+- https://raw.githubusercontent.com/ndegheselle/dev-standards/main/writting/code.md
+- https://raw.githubusercontent.com/ndegheselle/dev-standards/main/writting/structure.md
+- https://raw.githubusercontent.com/ndegheselle/dev-standards/main/writting/tests.md
+- https://raw.githubusercontent.com/ndegheselle/dev-standards/main/writting/documentation.md
+```
+These are plain links, not `@` imports: `@` only loads local files, so the agent fetches the URL when it needs it.
+
+If you need the files loaded automatically and offline, use a submodule and `@` imports instead :
+```bash
+git submodule add https://github.com/ndegheselle/dev-standards.git standards
+git submodule update --remote
+```
+```md
+@standards/writting/code.md
+@standards/writting/structure.md
 @standards/writting/tests.md
+@standards/writting/documentation.md
 ```
