@@ -18,10 +18,6 @@ Enforce rules automatically so the AI works inside them:
 - Architecture: architecture tests and linters block forbidden dependencies.
 - Behavior: define expected behavior through tests, written or reviewed by you.
 
-# While prompting
-- Ask for small, scoped changes. If a diff is too big to review, it's too big.
-- Commit often so you can roll back.
-
 # When reviewing: try to break it
 Don't trust the AI. Treat AI output as a guess, try to break it.
 
