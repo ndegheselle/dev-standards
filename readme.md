@@ -22,6 +22,7 @@ git submodule update --init
 Then in the project's `CLAUDE.MD` :
 ```md
 ## Standards
+Follow these standards then you write code, documentation or more generally do changes in this repo :
 @standards/working/as-a-dev.md
 @standards/writting/code.md
 @standards/writting/database.md
