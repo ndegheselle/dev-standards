@@ -3,7 +3,6 @@ Language-agnostic development standards: how we write code, tests and documentat
 
 Start with [code](writting/code.md), the other standards build on it.
 
-- [structure.md](writting/structure.md) : Where each doc goes in a project: readme, `docs/` map, architecture, ADR
 - [code.md](writting/code.md) : Code organization, writing code, scope of features
 - [tests.md](writting/tests.md) : What to test, how to write a test, when to delete one, testing the UI
 - [documentation.md](writting/documentation.md) : What to document, how to write a doc, where docs live, when to update them
