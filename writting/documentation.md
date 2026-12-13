@@ -24,7 +24,7 @@ docs/
 - **Readme is the index**: a doc not linked from the readme doesn't exist.
 
 # Documentation content
-Goal: give readers the context the code can't, at the lowest maintenance cost. Other [coding](coding.md) rules also apply to docs.
+Goal: give readers the context the code can't, at the lowest maintenance cost. Other [coding](code.md) rules also apply to docs.
 
 ## What to document
 - **The why, not the what**: decisions, trade-offs, constraints. The code already says what it does.
