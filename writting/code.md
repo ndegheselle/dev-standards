@@ -15,6 +15,9 @@ Goal: minimize the mental overhead needed to read, change and trust the code.
 - **Self-explanatory names**: if a name needs a comment, rename it.
 - **Explicit over implicit**: no hidden side effects, no clever tricks.
 - **Comments explain why**, not what.
+- **Reuse before writing**: search for an existing function or component first.
+- **Deduplicate knowledge, not lookalikes**: a business rule lives in one place. Code that only looks alike but changes for different reasons stays separate.
+- **Extract on the third use**: two copies are fine, unless they must always change together.
 
 ## Scope
 - **Every feature has a cost**: code to maintain, test and understand. Before adding or changing one, check that it serves the project's goals.
