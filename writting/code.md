@@ -1,5 +1,5 @@
 # Coding guidelines
-Goal: minimize the mental overhead needed to read, change and trust the code.
+Goal: minimize the mental overhead needed to read, change and trust the code. Ensure maintainability and performances.
 
 > When a rule hurts readability in a specific case, readability wins. Explain the exception in a comment.
 
