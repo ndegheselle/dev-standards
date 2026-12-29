@@ -5,19 +5,24 @@ Goal: minimize the mental overhead needed to read, change and trust the code.
 
 ## Code structure
 - **Feature first**: group code by feature, not by technical layer. A feature's UI, logic and data access live together.
+- **Separate logic and UI**: the UI should only display state and forward user actions to functions.
 - **Shallow call paths**: from a feature's entry point, the actual implementation should be 2-3 hops away maximum. No pass-through layers that add nothing.
 - **Locality**: code that changes together lives together.
 
 ## Code
-- **Separate logic and UI**: the UI should only display state and forward user actions to functions.
-- **Flat control flow**: prefer early returns over nested `if` / loops, prevent `if() {if() {foreach() {}}}`.
-- **No deep nested calls**: name intermediate result when it has a meaningful name or when nesting goes past one level, prevent `a(b(c(x)))`.
+Clean :
 - **Self-explanatory names**: if a name needs a comment, rename it.
 - **Explicit over implicit**: no hidden side effects, no clever tricks.
 - **Comments explain why**, not what.
+
+Flow :
+- **Flat control flow**: prefer early returns over nested `if` / loops, prevent `if() {if() {foreach() {}}}`.
+- **No deep nested calls**: name intermediate result when it has a meaningful name or when nesting goes past one level, prevent `a(b(c(x)))`.
+
+Reuse :
 - **Reuse before writing**: search for an existing function or component first.
-- **Deduplicate knowledge, not lookalikes**: a business rule lives in one place. Code that only looks alike but changes for different reasons stays separate.
-- **Extract on the third use**: two copies are fine, unless they must always change together.
+- **Deduplicate knowledge, not lookalikes**: code that only looks alike but changes for different reasons stays separate.
+- **Avoid dupplication** : prefer shared pure logic.
 
 ## Scope
 - **Every feature has a cost**: code to maintain, test and understand. Before adding or changing one, check that it serves the project's goals.
